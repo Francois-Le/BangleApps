@@ -10,14 +10,13 @@ require("Font8x16").add(Graphics);
 const DIAL = {x:0, y:19, s:75};          // seconds dial, 75x75 so it has an exact centre pixel
 const DCX = DIAL.x+37, DCY = DIAL.y+37;  // dial centre
 const TIME = {x:76, y:46, x2:175, y2:93}; // time box (1px black gap to the dial and to the info bar)
-const ARTIST_X = 78, ARTIST_W = 175-ARTIST_X;
 
-let isMusicActive = false;
-let isMusicPlaying = false;
-let musicTrack = "";
-let musicArtist = "";
+// Screens, cycled with the button (double press opens the launcher): 0 clock, 1 music, 2 touchpad
+let screen = 0;
+// Last music info from Gadgetbridge, kept in a file so it survives restarts
+let music = Object.assign({track:"", artist:"", state:""}, require("Storage").readJSON("retrowatch.music.json", 1) || {});
+let musicVol;   // phone media volume in %, when Gadgetbridge sends it
 let drawTimeout;
-let musicIdleTimeout;
 
 
 /** Cut text to fit width w, ending with "..." when it doesn't fit (uses the current font) */
@@ -38,13 +37,10 @@ let dialImg = dialBin.substr(0, 3+Math.ceil(DIAL.s*DIAL.s/8));
 let currentIcon = function() {
   if (!NRF.getSecurityStatus().connected) return "bt";
   if (Bangle.isLocked()) return "lock";
-  if (isMusicActive) return isMusicPlaying ? "play" : "pause";
 };
 
 // ---- Status plate in the centre of the dial: octagon, small symbol, label ----
 const STATUS = {
-  play:  {col:"#0ff", lab:"PLAY"},
-  pause: {col:"#0ff", lab:"HOLD"},
   lock:  {col:"#ff0", lab:"LOCK"},
   bt:    {col:"#f00", lab:"LINK"}
 };
@@ -55,9 +51,7 @@ let drawStatus = function(st) {
   g.setColor(c).fillPoly(oct(0)).setColor(0,0,0).fillPoly(oct(1));
   var y = cy-3;
   g.setColor(c);
-  if (st == "play") g.fillPoly([cx-3,y-5, cx-3,y+5, cx+5,y]);
-  else if (st == "pause") g.fillRect(cx-4,y-5,cx-2,y+5).fillRect(cx+2,y-5,cx+4,y+5);
-  else if (st == "lock") {
+  if (st == "lock") {
     g.fillCircle(cx, y-2, 4).setColor(0,0,0).fillCircle(cx, y-2, 2).fillRect(cx-4, y-2, cx+4, y);
     g.setColor(c).fillRect(cx-4, y, cx+4, y+5).setColor(0,0,0).fillRect(cx, y+2, cx, y+3);
   } else if (st == "bt") {
@@ -321,26 +315,15 @@ let drawWeather = function() {
 };
 
 // ---- Music: title across the top, artist on the right of the dial ----
-let drawMusicInfo = function() {
+let drawTop = function() {
   g.reset().setBgColor(0,0,0).setColor(0,1,1);
   g.clearRect(0, 0, 175, DIAL.y-1);
   g.clearRect(DIAL.x+DIAL.s, DIAL.y, 175, TIME.y-1);
-  if (!isMusicActive) return drawWeather();
-  g.setFont("8x16").drawString(ellipsis(musicTrack, 174), 1, 1);
-  g.setFont("8x12");
-  var lines = g.wrapString(musicArtist, ARTIST_W);
-  if (lines.length > 2) lines = [lines[0], ellipsis(lines.slice(1).join(" "), ARTIST_W)];
-  var y = lines.length > 1 ? 20 : 26;
-  lines.forEach(function(t, i){ g.drawString(t, ARTIST_X, y+i*12); });
+  drawWeather();
 };
 
 // ---- Music controls ----
-const dragDetectionThreshold = 40;
-const dragDetectionRejectionRatio = 0.3;
-let dragState = {startX:0, startY:0, started:false};
-
 let musicCmd = function(n) { Bluetooth.println(JSON.stringify({t:"music", n:n})); };
-let musicTogglePlay = function() { musicCmd(isMusicPlaying ? "pause" : "play"); };
 
 // ---- Messages ----
 /** Remove message counts that WhatsApp adds: "Bob (2 messages)", "Family (3 messages): Bob".
@@ -457,6 +440,7 @@ let updateMessages = function(message)
 // ---- Main loop: dial every second, time once a minute ----
 let lastMinute = -1;
 let tick = function() {
+  if (screen != 0) return;   // the clock only runs on the clock screen
   // schedule the next tick first, so an error below can never freeze the clock
   if (drawTimeout) clearTimeout(drawTimeout);
   drawTimeout = setTimeout(function(){ drawTimeout = undefined; tick(); }, 1000 - (Date.now() % 1000));
@@ -465,17 +449,111 @@ let tick = function() {
     lastMinute = d.getMinutes();
     try { drawTime(d); } catch (e) { print("retrowatch time", e); }
     try { updateMessages(); } catch (e) { print("retrowatch msgs", e); }   // refresh the message ages
-    if (!isMusicActive && lastMinute%5 == 0) try { drawMusicInfo(); } catch (e) { print("retrowatch top", e); }
+    if (lastMinute%5 == 0) try { drawTop(); } catch (e) { print("retrowatch top", e); }
   }
   drawDial(d.getSeconds(), true);
 };
-let redrawDial = function() { drawDial(new Date().getSeconds()); };
+let redrawDial = function() { if (screen == 0) drawDial(new Date().getSeconds()); };
 
 let onMessage = function(type, message) {
   if (type == "text") {
-    try { updateMessages(message); } catch (e) { print("retrowatch msgs", e); }
+    if (screen == 0) try { updateMessages(message); } catch (e) { print("retrowatch msgs", e); }
     message.handled = true; // Prevent default message app from launching.
   }
+};
+
+// ---- Music screen ----
+let saveMusic = function() { require("Storage").writeJSON("retrowatch.music.json", music); };
+// buttons: [x, y, x2, y2, command]
+const MBTN = [[0,48,57,110,"previous"], [59,48,116,110,"playpause"], [118,48,175,110,"next"],
+              [0,113,57,175,"volumedown"], [118,113,175,175,"volumeup"]];
+let drawMusic = function() {
+  g.reset().setBgColor(0,0,0).clear();
+  frame(0, 0, 175, 45);
+  g.setColor(1,1,0).setFont("4x6").drawString("MUSIC", 5, 3).setFontAlign(1,-1).drawString("2/3", 171, 3).setFontAlign(-1,-1);
+  g.setColor(0,1,1).setFont("8x16").drawString(cutText(plainText(music.track) || "No music", 166), 5, 10);
+  g.setFont("8x12").drawString(cutText(plainText(music.artist), 166), 5, 28);
+  MBTN.forEach(function(b) { frame(b[0], b[1], b[2], b[3]); });
+  frame(59, 113, 116, 175);
+  var cy = 79, c = [28, 88, 147];
+  g.setColor(0,1,1);
+  g.fillRect(c[0]-10, cy-9, c[0]-8, cy+9).fillPoly([c[0]+9,cy-9, c[0]+9,cy+9, c[0]-6,cy]);   // previous
+  if (music.state == "play") g.fillRect(c[1]-8, cy-10, c[1]-3, cy+10).fillRect(c[1]+3, cy-10, c[1]+8, cy+10);   // pause
+  else g.fillPoly([c[1]-7,cy-11, c[1]-7,cy+11, c[1]+10,cy]);   // play
+  g.fillRect(c[2]+8, cy-9, c[2]+10, cy+9).fillPoly([c[2]-9,cy-9, c[2]-9,cy+9, c[2]+6,cy]);   // next
+  g.setFont("4x6").setColor(1,1,0).setFontAlign(0,-1);
+  g.drawString("VOL", 29, 118).drawString("VOL", 147, 118).drawString("VOL", 88, 118);
+  g.setColor(0,1,1).fillRect(19, 143, 39, 147);                                     // -
+  g.fillRect(137, 143, 157, 147).fillRect(145, 135, 149, 155);                      // +
+  g.setFont("8x16").drawString(musicVol===undefined ? "--" : musicVol+"%", 88, 137).setFontAlign(-1,-1);
+};
+let musicTap = function(x, y) {
+  var b = MBTN.find(function(b) { return x>=b[0] && x<=b[2] && y>=b[1] && y<=b[3]; });
+  if (!b) return;
+  Bangle.buzz(20);
+  musicCmd(b[4]);
+  if (b[4] == "playpause") {   // show the new state now; Gadgetbridge confirms it
+    music.state = music.state == "play" ? "pause" : "play";
+    drawMusic();
+  }
+};
+let onVolume = function(v) { musicVol = v; if (screen == 1) drawMusic(); };
+
+// ---- Touchpad screen: BLE HID mouse ----
+// Uses the system HID mode "Kbrd & Mouse" (Settings > Bluetooth > HID), which registers a mouse
+// with report id 1: [1, buttons, x, y, wheel, pan]
+let hidMode = (require("Storage").readJSON("setting.json", 1) || {}).HID == "com";
+let mq = {dx:0, dy:0, w:0, busy:false}, lastMove = 0, scrollAcc = 0;
+let mouseSend = function(b, x, y, w, cb) {
+  try { NRF.sendHIDReport([1, b, x, y, w, 0], cb || function(){}); } catch (e) { if (cb) cb(); }
+};
+let mouseFlush = function() {
+  if (mq.busy || (!mq.dx && !mq.dy && !mq.w)) return;
+  var dx = E.clip(mq.dx, -127, 127), dy = E.clip(mq.dy, -127, 127), w = E.clip(mq.w, -127, 127);
+  mq.dx -= dx; mq.dy -= dy; mq.w -= w;
+  mq.busy = true;
+  mouseSend(0, dx, dy, w, function() { mq.busy = false; mouseFlush(); });
+};
+let mouseClick = function(btn) {
+  Bangle.buzz(15);
+  mouseSend(btn, 0, 0, 0, function() { mouseSend(0, 0, 0, 0); });
+};
+const PAD_SCROLL_X = 150;   // right strip: scroll wheel
+let drawPad = function() {
+  g.reset().setBgColor(0,0,0).clear();
+  frame(0, 0, 175, 175);
+  g.setColor(1,1,0).setFont("4x6").drawString("TOUCHPAD", 5, 3).setFontAlign(1,-1).drawString("3/3", 171, 3).setFontAlign(-1,-1);
+  if (!hidMode) {
+    g.setColor(1,1,0).setFont("6x8").setFontAlign(0,-1);
+    ["Mouse not enabled.", "", "Settings >", "Bluetooth > HID >", "Kbrd & Mouse", "", "then pair the watch", "in the phone's", "Bluetooth settings"]
+      .forEach(function(t, i) { g.drawString(t, 88, 40+i*10); });
+    g.setFontAlign(-1,-1);
+    return;
+  }
+  g.setColor(0,0,1);
+  for (var y=20; y<160; y+=14) for (var x=12; x<PAD_SCROLL_X-4; x+=14) g.setPixel(x, y);
+  g.setColor(0,1,1);
+  for (var y=12; y<164; y+=3) g.setPixel(PAD_SCROLL_X-1, y);
+  g.fillPoly([162,24, 156,32, 168,32]).fillPoly([162,152, 156,144, 168,144]);   // scroll arrows
+  g.setFont("4x6").setFontAlign(0,-1).drawString("SCROLL", 162, 86).setFontAlign(-1,-1);
+  g.drawString("DRAG:MOVE TAP:CLICK HOLD:RIGHT", 8, 166);
+};
+let padDrag = function(e) {
+  if (!hidMode || !(e.dx || e.dy)) return;
+  lastMove = Date.now();
+  if (e.x >= PAD_SCROLL_X) {   // scroll strip: about one wheel step per 8 pixels
+    scrollAcc += e.dy;
+    var n = scrollAcc<0 ? Math.ceil(scrollAcc/8) : Math.floor(scrollAcc/8);   // no Math.trunc in Espruino
+    if (n) { scrollAcc -= n*8; mq.w += n; }
+  } else {   // pointer, faster for quick moves
+    var a = 2 + Math.min(3, (Math.abs(e.dx)+Math.abs(e.dy))/6);
+    mq.dx += Math.round(e.dx*a); mq.dy += Math.round(e.dy*a);
+  }
+  mouseFlush();
+};
+let padTap = function(e) {
+  if (!hidMode || Date.now()-lastMove < 300) return;   // end of a drag, not a tap
+  mouseClick(e.type == 2 ? 2 : 1);   // long touch = right click
 };
 
 // We eat music events and pass on the others. The previous GB is restored on unload.
@@ -483,28 +561,15 @@ let oldGB = global.GB;
 let onGB = function(e) {
   switch(e.t) {
     case "musicinfo":
-      isMusicActive = true;
-      isMusicPlaying = true;
-      musicTrack = e.track || "";
-      musicArtist = e.artist || "";
-      drawMusicInfo();
-      redrawDial();
+      var changed = music.track != (e.track||"") || music.artist != (e.artist||"");
+      music.track = e.track || "";
+      music.artist = e.artist || "";
+      if (changed) saveMusic();
+      if (screen == 1) drawMusic();
       break;
     case "musicstate":
-      isMusicPlaying = e.state == "play";
-      if (musicIdleTimeout) clearTimeout(musicIdleTimeout);
-      musicIdleTimeout = undefined;
-      if (e.state == "stop") {
-        isMusicActive = false;
-      } else {
-        isMusicActive = true;
-        // paused for 10 minutes: show the weather again
-        if (!isMusicPlaying) musicIdleTimeout = setTimeout(function(){
-          musicIdleTimeout = undefined; isMusicActive = false; drawMusicInfo(); redrawDial();
-        }, 10*60000);
-      }
-      drawMusicInfo();
-      redrawDial();
+      if (music.state != e.state) { music.state = e.state; saveMusic(); }
+      if (screen == 1) drawMusic();
       break;
     default:
       if (oldGB) setTimeout(oldGB, 0, e);
@@ -512,33 +577,55 @@ let onGB = function(e) {
 };
 global.GB = onGB;
 
-let onTouch = function(zone,e) {
-  // tap on the dial: play/pause
-  if (e.x < DIAL.x+DIAL.s && e.y >= DIAL.y && e.y < DIAL.y+DIAL.s && isMusicActive) musicTogglePlay();
-  // tap on the messages: open the messages app
-  if (e.y >= CARDS_Y) require("messages").openGUI();
+let onTouch = function(zone, e) {
+  if (screen == 0) {
+    // tap on the messages: open the messages app
+    if (e.y >= CARDS_Y) require("messages").openGUI();
+  } else if (screen == 1) musicTap(e.x, e.y);
+  else padTap(e);
 };
+let onDrag = function(e) { if (screen == 2) padDrag(e); };
 
-let onDrag = function(e) {
-  if (e.b > 0) {
-    if (!dragState.started) {
-      dragState.startX = e.x;
-      dragState.startY = e.y;
-      dragState.started = true;
-    }
+// ---- Screens ----
+// Music and touchpad need the touchscreen, so they keep the watch unlocked a bit longer
+let savedLock;
+let extendLock = function() {
+  var t = Bangle.getOptions().lockTimeout;
+  if (savedLock === undefined && t && t < 60000) { savedLock = t; Bangle.setOptions({lockTimeout:60000}); }
+};
+let restoreLock = function() {
+  if (savedLock !== undefined) { Bangle.setOptions({lockTimeout:savedLock}); savedLock = undefined; }
+};
+let showScreen = function(n) {
+  screen = n;
+  if (drawTimeout) clearTimeout(drawTimeout);
+  drawTimeout = undefined;
+  if (n == 0) {
+    Bangle.CLOCK = 1;   // messages open automatically only on the clock screen
+    restoreLock();
+    lastMinute = -1; lastSec = -1;
+    drawBackground();
+    try { drawTop(); } catch (e) { print("retrowatch top", e); }
+    try { updateMessages(); } catch (e) { print("retrowatch msgs", e); }
+    tick();
   } else {
-    var dx = e.x - dragState.startX;
-    var dy = e.y - dragState.startY;
-    var r = dragDetectionRejectionRatio, t = dragDetectionThreshold;
-    if (dx > t && Math.abs(dy/dx) < r) musicCmd("next");
-    if (dx < -t && Math.abs(dy/dx) < r) musicCmd("previous");
-    if (dy > t && Math.abs(dx/dy) < r) musicCmd("volumedown");
-    if (dy < -t && Math.abs(dx/dy) < r) musicCmd("volumeup");
-    dragState.started = false;
+    delete Bangle.CLOCK;
+    extendLock();
+    if (n == 1) drawMusic(); else drawPad();
   }
 };
+// Button: one press = next screen, double press = launcher
+let btnTimer;
+let onBtn = function() {
+  if (btnTimer) {
+    clearTimeout(btnTimer); btnTimer = undefined;
+    Bangle.showLauncher();
+    return;
+  }
+  btnTimer = setTimeout(function() { btnTimer = undefined; showScreen((screen+1)%3); }, 300);
+};
 
-let onWeather = function(){ weatherRead = false; if (!isMusicActive) drawMusicInfo(); };
+let onWeather = function(){ weatherRead = false; if (screen == 0) drawTop(); };
 
 Bangle.on("message", onMessage);
 Bangle.on("touch", onTouch);
@@ -547,13 +634,16 @@ Bangle.on("lock", redrawDial);
 NRF.on("connect", redrawDial);
 NRF.on("disconnect", redrawDial);
 if (weatherLib) weatherLib.on("update2", onWeather);
+Bangle.on("musicVolume", onVolume);
 
 // Fast load: this removes everything the clock allocated, so the next app (launcher,
 // messages...) can be loaded without a full reset, and the clock can be loaded back fast.
-Bangle.setUI({mode:"clock", remove:function() {
+Bangle.setUI({mode:"custom", btn:onBtn, remove:function() {
   if (drawTimeout) clearTimeout(drawTimeout);
-  if (musicIdleTimeout) clearTimeout(musicIdleTimeout);
-  drawTimeout = musicIdleTimeout = undefined;
+  if (btnTimer) clearTimeout(btnTimer);
+  drawTimeout = btnTimer = undefined;
+  restoreLock();
+  Bangle.removeListener("musicVolume", onVolume);
   Bangle.removeListener("message", onMessage);
   Bangle.removeListener("touch", onTouch);
   Bangle.removeListener("drag", onDrag);
@@ -572,8 +662,5 @@ Bangle.setUI({mode:"clock", remove:function() {
 Bangle.loadWidgets();
 require("widget_utils").hide();
 
-drawBackground();
-try { drawMusicInfo(); } catch (e) { print("retrowatch top", e); }
-try { updateMessages(); } catch (e) { print("retrowatch msgs", e); }
-tick();
+showScreen(0);
 }

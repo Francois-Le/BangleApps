@@ -3,8 +3,8 @@
   "name": "Retro Watch",
   "shortName": "Retro Watch",
   "author": "Francois-Le",
-  "version": "0.22",
-  "description": "Clock face with recent messages and music controls (tap to play/pause, swipe for track and volume).",
+  "version": "0.23",
+  "description": "Clock face with weather, recent messages and a seconds dial. Press the button for a music remote and a touchpad mouse; double press opens the launcher.",
   "icon": "app.png",
   "type": "clock",
   "tags": "clock",
@@ -20,5 +20,6 @@
     {"name": "retrowatch.app.js", "url": "app.js"},
     {"name": "retrowatch.dial.bin", "url": "dial.bin"},
     {"name": "retrowatch.img", "url": "app-icon.js", "evaluate": true}
-  ]
+  ],
+  "data": [{"name": "retrowatch.music.json"}]
 }
