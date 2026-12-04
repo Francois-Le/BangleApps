@@ -370,24 +370,30 @@ let msgAge = function(d) {
  removes the rest of the text instead of being drawn as garbage. */
 let plainText = function(t) {
   t = ""+(t||"");
-  var o = "", i = 0;
+  // fast path: only printable characters (no embedded images): nothing to remove
+  if (!/[^\x20-\x7e\xa0-\xff\n\r\t]/.test(t)) return t.replace(/[\n\r\t]+/g," ").trim();
+  var o = "", i = 0, p = 0, c;
   while (i < t.length) {
-    var c = t.charCodeAt(i);
+    c = t.charCodeAt(i);
     if (c == 0) {   // embedded image: \0, width, height, bpp, [transparent], [palette], data
-      if (i+3 >= t.length) break;
+      if (p < i) o += t.substring(p, i) + " ";
+      if (i+3 >= t.length) return o.trim();
       var b = t.charCodeAt(i+3), bpp = b&31, n = 3;
       if (b&128) n++;
       if (b&64) n += (1<<bpp)*2;
       n += Math.ceil(t.charCodeAt(i+1)*t.charCodeAt(i+2)*bpp/8);
-      if (!bpp || i+1+n > t.length) break;   // malformed: drop the rest
-      i += 1+n;
-      if (o.length && o[o.length-1]!=" ") o += " ";
+      if (!bpp || i+1+n > t.length) return o.trim();   // malformed: drop the rest
+      i += 1+n; p = i;
       continue;
     }
-    if (c==10 || c==13 || c==9) c = 32;
-    if ((c>=32 && c<127) || (c>=160 && c<256)) o += String.fromCharCode(c);
+    if (c<32 || (c>126 && c<160) || c>255) {   // a character the fonts can't draw
+      if (p < i) o += t.substring(p, i);
+      o += (c==10 || c==13 || c==9) ? " " : "";
+      p = i+1;
+    }
     i++;
   }
+  if (p < t.length) o += t.substring(p);
   return o.replace(/  +/g," ").trim();
 };
 
@@ -407,16 +413,16 @@ let updateMessages = function(message)
     var label = plainText(convLabel(m)) || plainText(m.body);
     var key = (m.src || "") + "|" + label;
     var existingEntry = entries.find(e => e.key == key);
-    if (existingEntry) existingEntry.count++;
-    else entries.push({
+    if (existingEntry) continue;
+    entries.push({
       key: key,
       msg: label,
-      body: plainText(m.body),
+      body: plainText((m.body||"").substr(0, 80)),   // only ~3 short lines (about 40 characters) are shown
       img: require("messageicons").getImage(m),
       col: snapColor(require("messageicons").getColor(m, {default:"#0ff"})),
-      count: 1,
       date: m.date   // the newest message of the conversation comes first
     });
+    if (entries.length == 3) break;   // only 3 cards are shown
   }
   for (var i=0; i<3 && i<entries.length; i++) try
   {
@@ -444,12 +450,12 @@ let tick = function() {
   // schedule the next tick first, so an error below can never freeze the clock
   if (drawTimeout) clearTimeout(drawTimeout);
   drawTimeout = setTimeout(function(){ drawTimeout = undefined; tick(); }, 1000 - (Date.now() % 1000));
-  var d = new Date();
+  var d = new Date(), first = lastMinute < 0;
   if (d.getMinutes() != lastMinute) {
     lastMinute = d.getMinutes();
     try { drawTime(d); } catch (e) { print("retrowatch time", e); }
     try { updateMessages(); } catch (e) { print("retrowatch msgs", e); }   // refresh the message ages
-    if (lastMinute%5 == 0) try { drawTop(); } catch (e) { print("retrowatch top", e); }
+    if (lastMinute%5 == 0 && !first) try { drawTop(); } catch (e) { print("retrowatch top", e); }
   }
   drawDial(d.getSeconds(), true);
 };
@@ -606,8 +612,7 @@ let showScreen = function(n) {
     lastMinute = -1; lastSec = -1;
     drawBackground();
     try { drawTop(); } catch (e) { print("retrowatch top", e); }
-    try { updateMessages(); } catch (e) { print("retrowatch msgs", e); }
-    tick();
+    tick();   // draws the time, the messages and the dial (lastMinute = -1)
   } else {
     delete Bangle.CLOCK;
     extendLock();
