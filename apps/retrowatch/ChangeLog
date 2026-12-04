@@ -21,3 +21,4 @@
 0.21: Temperature for the next 24 h over the rain graph (dotted yellow line, high/low on the right edge); top left shows the "feels like" temperature
 0.22: Temperature on the rain graph easier to see: thick yellow line with a black outline, bigger high/low values under the TEMP label
 0.23: Three screens cycled with the button (double press opens the launcher): clock, music remote, touchpad mouse (BLE HID). Music removed from the clock face; last song kept across restarts
+0.24: Much faster switch back to the clock screen: message cards only process the 3 conversations and the start of the text they show, faster text filter, clock drawn once instead of twice
