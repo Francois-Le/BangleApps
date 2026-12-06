@@ -509,20 +509,64 @@ let onVolume = function(v) { musicVol = v; if (screen == 1) drawMusic(); };
 // Uses the system HID mode "Kbrd & Mouse" (Settings > Bluetooth > HID), which registers a mouse
 // with report id 1: [1, buttons, x, y, wheel, pan]
 let hidMode = (require("Storage").readJSON("setting.json", 1) || {}).HID == "com";
-let mq = {dx:0, dy:0, w:0, busy:false}, lastMove = 0, scrollAcc = 0;
-let mouseSend = function(b, x, y, w, cb) {
-  try { NRF.sendHIDReport([1, b, x, y, w, 0], cb || function(){}); } catch (e) { if (cb) cb(); }
+/* All mouse reports go through one queue, one report at a time. The firmware keeps a single
+ "sent" callback, and a send while it is still busy fails *and* replaces that callback. In 0.24 the
+ replaced callback was lost, which froze the pointer (clicks still worked) until a restart.
+ Now every send uses the same callback (hidSent), so replacing it does no harm: after a failed
+ "already sending" we just wait for hidSent. The callback is also lost on a Bluetooth reconnect,
+ so a timeout makes sure we never wait for it forever. */
+let mq = {dx:0, dy:0, w:0, q:[], busy:false, err:0, t:undefined}, lastMove = 0, scrollAcc = 0;
+let hidTimer = function(f, ms) { if (mq.t) clearTimeout(mq.t); mq.t = setTimeout(function(){ mq.t = undefined; f(); }, ms); };
+let hidReset = function() {
+  if (mq.t) clearTimeout(mq.t);
+  mq.t = undefined; mq.busy = false; mq.err = 0; mq.q = []; mq.dx = mq.dy = mq.w = 0;
 };
-let mouseFlush = function() {
-  if (mq.busy || (!mq.dx && !mq.dy && !mq.w)) return;
-  var dx = E.clip(mq.dx, -127, 127), dy = E.clip(mq.dy, -127, 127), w = E.clip(mq.w, -127, 127);
-  mq.dx -= dx; mq.dy -= dy; mq.w -= w;
+let hidSent = function() {
+  if (mq.t) clearTimeout(mq.t);
+  mq.t = undefined; mq.busy = false; mq.err = 0;
+  hidNext();
+};
+let hidNext = function() {
+  if (mq.busy) return;
+  var r = mq.q.shift();
+  if (!r) {
+    if (!mq.dx && !mq.dy && !mq.w) return;
+    var dx = E.clip(mq.dx, -127, 127), dy = E.clip(mq.dy, -127, 127), w = E.clip(mq.w, -127, 127);
+    mq.dx -= dx; mq.dy -= dy; mq.w -= w;
+    r = [1, 0, dx, dy, w, 0];
+  }
   mq.busy = true;
-  mouseSend(0, dx, dy, w, function() { mq.busy = false; mouseFlush(); });
+  hidTimer(function(){ mq.busy = false; hidNext(); }, 1000);   // confirmation lost: carry on
+  try { NRF.sendHIDReport(r, hidSent); }
+  catch (e) {
+    // "already sending": the firmware will call hidSent when it's done, then we retry.
+    // "not connected": nothing will come, the timeout retries; give up after a few tries.
+    mq.q.unshift(r);
+    if (++mq.err > 5) hidReset();
+  }
 };
 let mouseClick = function(btn) {
   Bangle.buzz(15);
-  mouseSend(btn, 0, 0, 0, function() { mouseSend(0, 0, 0, 0); });
+  mq.q.push([1, btn, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0]);   // press, release
+  hidNext();
+};
+// On reconnect the firmware drops any report in flight: start clean
+let onLink = function() {
+  hidReset();
+  if (screen == 2) setFastLink(true);
+};
+/* Bluetooth speed. After 30 s without UART traffic the firmware slows the connection to one
+ packet every 200 ms, and mouse reports don't count as traffic: the pointer then moved at a few
+ frames per second. On the touchpad we ask for the fastest interval, and go back to automatic
+ after a minute without touches (and when leaving the touchpad) to save battery. */
+let fastLink = false, fastTimer;
+let setFastLink = function(on) {
+  if (fastTimer) clearTimeout(fastTimer);
+  fastTimer = undefined;
+  if (on) fastTimer = setTimeout(function(){ fastTimer = undefined; setFastLink(false); }, 60000);
+  if (on == fastLink) return;
+  fastLink = on;
+  try { NRF.setConnectionInterval(on ? {minInterval:7.5, maxInterval:15} : "auto"); } catch (e) {}
 };
 const PAD_SCROLL_X = 150;   // right strip: scroll wheel
 let drawPad = function() {
@@ -547,6 +591,7 @@ let drawPad = function() {
 let padDrag = function(e) {
   if (!hidMode || !(e.dx || e.dy)) return;
   lastMove = Date.now();
+  setFastLink(true);
   if (e.x >= PAD_SCROLL_X) {   // scroll strip: about one wheel step per 8 pixels
     scrollAcc += e.dy;
     var n = scrollAcc<0 ? Math.ceil(scrollAcc/8) : Math.floor(scrollAcc/8);   // no Math.trunc in Espruino
@@ -555,10 +600,11 @@ let padDrag = function(e) {
     var a = 2 + Math.min(3, (Math.abs(e.dx)+Math.abs(e.dy))/6);
     mq.dx += Math.round(e.dx*a); mq.dy += Math.round(e.dy*a);
   }
-  mouseFlush();
+  hidNext();
 };
 let padTap = function(e) {
   if (!hidMode || Date.now()-lastMove < 300) return;   // end of a drag, not a tap
+  setFastLink(true);
   mouseClick(e.type == 2 ? 2 : 1);   // long touch = right click
 };
 
@@ -618,6 +664,7 @@ let showScreen = function(n) {
     extendLock();
     if (n == 1) drawMusic(); else drawPad();
   }
+  if (hidMode) setFastLink(n == 2);
 };
 // Button: one press = next screen, double press = launcher
 let btnTimer;
@@ -638,6 +685,8 @@ Bangle.on("drag", onDrag);
 Bangle.on("lock", redrawDial);
 NRF.on("connect", redrawDial);
 NRF.on("disconnect", redrawDial);
+NRF.on("connect", onLink);
+NRF.on("disconnect", onLink);
 if (weatherLib) weatherLib.on("update2", onWeather);
 Bangle.on("musicVolume", onVolume);
 
@@ -655,6 +704,11 @@ Bangle.setUI({mode:"custom", btn:onBtn, remove:function() {
   Bangle.removeListener("lock", redrawDial);
   NRF.removeListener("connect", redrawDial);
   NRF.removeListener("disconnect", redrawDial);
+  NRF.removeListener("connect", onLink);
+  NRF.removeListener("disconnect", onLink);
+  if (mq.t) clearTimeout(mq.t);
+  mq.t = undefined;
+  setFastLink(false);
   if (weatherLib) weatherLib.removeListener("update2", onWeather);
   if (global.GB === onGB) global.GB = oldGB;
   delete Graphics.prototype.setFont5x9Numeric7Seg;
