@@ -588,19 +588,46 @@ let drawPad = function() {
   g.setFont("4x6").setFontAlign(0,-1).drawString("SCROLL", 162, 86).setFontAlign(-1,-1);
   g.drawString("DRAG:MOVE TAP:CLICK HOLD:RIGHT", 8, 166);
 };
+/* Pointer movement, tuned for precision:
+ - speed curve: slow finger moves go about 1:1 (0.7x), fast swipes up to 5x, like a laptop trackpad
+ - fractions of a step are kept and added to the next move, so very slow moves stay smooth
+ - dead zone: the first few pixels after touching down are ignored (no nudge when you touch)
+ - each step is sent one event late, and the last one is dropped when the finger lifts:
+   the wobble of lifting the finger doesn't move the pointer off its target */
+const PAD_DEAD = 4;   // pixels (|dx|+|dy|) ignored at the start of a touch
+let pd = {on:false, live:false, scroll:false, ax:0, ay:0, fx:0, fy:0, px:0, py:0};
 let padDrag = function(e) {
-  if (!hidMode || !(e.dx || e.dy)) return;
-  lastMove = Date.now();
+  if (!hidMode) return;
+  if (!e.b) { pd.on = false; pd.px = pd.py = 0; return; }   // finger lifted: drop the held-back step
+  if (!pd.on) {   // new touch
+    pd.on = true; pd.live = false; pd.scroll = e.x >= PAD_SCROLL_X;
+    pd.ax = pd.ay = pd.fx = pd.fy = pd.px = pd.py = 0; scrollAcc = 0;
+  }
+  if (!(e.dx || e.dy)) return;
   setFastLink(true);
-  if (e.x >= PAD_SCROLL_X) {   // scroll strip: about one wheel step per 8 pixels
+  if (pd.scroll) {   // scroll strip: about one wheel step per 8 pixels
+    lastMove = Date.now();
     scrollAcc += e.dy;
     var n = scrollAcc<0 ? Math.ceil(scrollAcc/8) : Math.floor(scrollAcc/8);   // no Math.trunc in Espruino
-    if (n) { scrollAcc -= n*8; mq.w += n; }
-  } else {   // pointer, faster for quick moves
-    var a = 2 + Math.min(3, (Math.abs(e.dx)+Math.abs(e.dy))/6);
-    mq.dx += Math.round(e.dx*a); mq.dy += Math.round(e.dy*a);
+    if (n) { scrollAcc -= n*8; mq.w += n; hidNext(); }
+    return;
   }
-  hidNext();
+  if (!pd.live) {   // dead zone
+    pd.ax += e.dx; pd.ay += e.dy;
+    if (Math.abs(pd.ax)+Math.abs(pd.ay) < PAD_DEAD) return;
+    pd.live = true;   // past the dead zone: this step is held back like the others (not lost)
+    pd.px = e.dx; pd.py = e.dy;
+    return;
+  }
+  lastMove = Date.now();
+  var sx = pd.px, sy = pd.py;   // send the previous step, hold this one back
+  pd.px = e.dx; pd.py = e.dy;
+  if (!sx && !sy) return;
+  var gain = E.clip(0.7 + (Math.abs(sx)+Math.abs(sy)-2)*0.4, 0.7, 5);
+  pd.fx += sx*gain; pd.fy += sy*gain;
+  var ix = Math.round(pd.fx), iy = Math.round(pd.fy);
+  pd.fx -= ix; pd.fy -= iy;
+  if (ix || iy) { mq.dx += ix; mq.dy += iy; hidNext(); }
 };
 let padTap = function(e) {
   if (!hidMode || Date.now()-lastMove < 300) return;   // end of a drag, not a tap

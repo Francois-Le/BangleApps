@@ -3,7 +3,7 @@
   "name": "Retro Watch",
   "shortName": "Retro Watch",
   "author": "Francois-Le",
-  "version": "0.25",
+  "version": "0.26",
   "description": "Clock face with weather, recent messages and a seconds dial. Press the button for a music remote and a touchpad mouse; double press opens the launcher.",
   "icon": "app.png",
   "type": "clock",
