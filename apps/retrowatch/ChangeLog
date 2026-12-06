@@ -25,3 +25,4 @@
 0.25: Touchpad: fixed the pointer freezing after a click during a move (until restart), recovers after Bluetooth reconnects, and asks for a fast Bluetooth connection while the touchpad is used (smooth pointer instead of a few updates per second)
 0.26: Touchpad precision: slow moves about 1:1 and fast swipes up to 5x, sub-pixel moves kept, small dead zone when touching down, and the wobble of lifting the finger no longer moves the pointer
 0.27: Touchpad shows a status line: mouse service on/off, phone connected and paired, reports sent/lost and the last send error
+0.28: Time shown on the music and touchpad screens; touchpad status in a bigger font and plain words (e.g. PHONE NOT USING MOUSE / RE-PAIR IN PHONE BT) instead of error codes

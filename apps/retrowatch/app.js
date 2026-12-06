@@ -473,12 +473,20 @@ let saveMusic = function() { require("Storage").writeJSON("retrowatch.music.json
 // buttons: [x, y, x2, y2, command]
 const MBTN = [[0,48,57,110,"previous"], [59,48,116,110,"playpause"], [118,48,175,110,"next"],
               [0,113,57,175,"volumedown"], [118,113,175,175,"volumeup"]];
+/** Time as "HH:MM" (same 7-segment font as the clock), for the music and touchpad screens */
+let hhmmNow = function() { var d = new Date(); return ("0"+d.getHours()).substr(-2)+":"+("0"+d.getMinutes()).substr(-2); };
+// music: time in the top right corner of the song box
+let drawMusicTime = function() {
+  g.reset().setBgColor(0,0,0).clearRect(124, 2, 173, 21);
+  g.setColor(1,1,0).setFont("5x9Numeric7Seg",2).setFontAlign(1,-1).drawString(hhmmNow(), 172, 3).setFontAlign(-1,-1);
+};
 let drawMusic = function() {
   g.reset().setBgColor(0,0,0).clear();
   frame(0, 0, 175, 45);
-  g.setColor(1,1,0).setFont("4x6").drawString("MUSIC", 5, 3).setFontAlign(1,-1).drawString("2/3", 171, 3).setFontAlign(-1,-1);
-  g.setColor(0,1,1).setFont("8x16").drawString(cutText(plainText(music.track) || "No music", 166), 5, 10);
-  g.setFont("8x12").drawString(cutText(plainText(music.artist), 166), 5, 28);
+  g.setColor(0,1,1).setFont("8x16").drawString(cutText(plainText(music.track) || "No music", 116), 5, 4);
+  g.setFont("8x12").drawString(cutText(plainText(music.artist), 166), 5, 25);
+  g.setColor(1,1,0).setFont("4x6").drawString("MUSIC 2/3", 5, 38);
+  drawMusicTime();
   MBTN.forEach(function(b) { frame(b[0], b[1], b[2], b[3]); });
   frame(59, 113, 116, 175);
   var cy = 79, c = [28, 88, 147];
@@ -545,7 +553,8 @@ let hidNext = function() {
     // "already sending": the firmware will call hidSent when it's done, then we retry.
     // "not connected": nothing will come, the timeout retries; give up after a few tries.
     mq.q.unshift(r);
-    ps.err = (e && e.message) || ""+e; padStatusSoon();
+    var m = (e && e.message) || ""+e;
+    if (!/already sending/i.test(m)) { ps.err = m; padStatusSoon(); }
     if (++mq.err > 5) hidReset();
   }
 };
@@ -580,21 +589,35 @@ const PAD_SCROLL_X = 150;   // right strip: scroll wheel
  then the reports the phone confirmed, the confirmations lost, or the last send error. */
 let padStatus = function() {
   if (screen != 2 || !hidMode) return;
-  var h = Bangle.HID, mouse = !h ? "OFF:REBOOT" : (h[3]==2 ? "ON" : "WRONG HID");
-  var st = {}; try { st = NRF.getSecurityStatus() || {}; } catch (e) {}
-  var phone = !st.connected ? "NONE" : st.bonded ? "PAIRED" : "NOT PAIRED";
-  var l2 = ps.err ? "ERR " + ps.err : "SENT " + ps.ok + "  LOST " + ps.lost;
-  g.reset().setBgColor(0,0,0).clearRect(3, 150, PAD_SCROLL_X-2, 163);
-  var good = st.connected && st.bonded && h && h[3]==2;
-  g.setFont("4x6").setColor(1, good ? 1 : 0, 0);   // yellow when all is fine, red otherwise
-  g.drawString(cutText("MOUSE " + mouse + "  PHONE " + phone, PAD_SCROLL_X-8), 5, 151);
-  g.setColor(ps.err || ps.lost ? 1 : 0, ps.err || ps.lost ? 0.5 : 1, ps.err || ps.lost ? 0 : 1);
-  g.drawString(cutText(l2.toUpperCase(), PAD_SCROLL_X-8), 5, 157);
+  var h = Bangle.HID, st = {}, e = ps.err, l1, l2, bad = true;
+  try { st = NRF.getSecurityStatus() || {}; } catch (x) {}
+  if (!h || /not enabled/i.test(e)) { l1 = "MOUSE OFF"; l2 = "REBOOT THE WATCH"; }
+  else if (h[3] != 2) { l1 = "HID HAS NO MOUSE"; l2 = "SET KBRD & MOUSE"; }
+  else if (!st.connected || /not connected/i.test(e)) { l1 = "PHONE NOT CONNECTED"; l2 = "CHECK BLUETOOTH"; }
+  else if (/3401/.test(e)) { l1 = "PHONE NOT USING MOUSE"; l2 = "RE-PAIR IN PHONE BT"; }
+  else if (!st.bonded) { l1 = "PHONE NOT PAIRED"; l2 = "PAIR IN PHONE BT"; }
+  else if (e) { l1 = "SEND ERROR"; l2 = (e.match(/0x[0-9a-f]+/i) || [e])[0]; }
+  else if (ps.lost && !ps.ok) { l1 = "NO REPLY FROM PHONE"; l2 = "RE-PAIR IN PHONE BT"; }
+  else { l1 = "MOUSE OK"; l2 = "SENT " + ps.ok + (ps.lost ? " LOST " + ps.lost : ""); bad = false; }
+  g.reset().setBgColor(0,0,0).clearRect(4, 139, PAD_SCROLL_X-3, 163);
+  g.setFont("6x8").setColor(bad ? "#f00" : "#0ff").drawString(cutText(l1.toUpperCase(), PAD_SCROLL_X-10), 6, 142);
+  g.setColor(bad ? "#ff0" : "#0ff").drawString(cutText(l2.toUpperCase(), PAD_SCROLL_X-10), 6, 152);
 };
 // redraw at most every 300 ms (reports are confirmed up to ~100 times a second)
 let padStatusSoon = function() {
   if (screen != 2 || ps.t) return;
   ps.t = setTimeout(function(){ ps.t = undefined; padStatus(); }, 300);
+};
+const PAD_TIME_Y = 52;   // the time sits in the middle of the touch area
+let padGrid = function(y1, y2) {
+  g.setColor(0,0,1);
+  for (var y=20; y<138; y+=14) if (y>=y1 && y<=y2) for (var x=12; x<PAD_SCROLL_X-4; x+=14) g.setPixel(x, y);
+};
+let drawPadTime = function() {
+  if (!hidMode) return;
+  g.reset().setBgColor(0,0,0).clearRect(4, PAD_TIME_Y-2, PAD_SCROLL_X-3, PAD_TIME_Y+29);
+  padGrid(PAD_TIME_Y-2, PAD_TIME_Y+29);
+  g.setColor(0,1,1).setFont("5x9Numeric7Seg",3).setFontAlign(0,-1).drawString(hhmmNow(), (PAD_SCROLL_X+3)>>1, PAD_TIME_Y).setFontAlign(-1,-1);
 };
 let drawPad = function() {
   g.reset().setBgColor(0,0,0).clear();
@@ -607,13 +630,13 @@ let drawPad = function() {
     g.setFontAlign(-1,-1);
     return;
   }
-  g.setColor(0,0,1);
-  for (var y=20; y<148; y+=14) for (var x=12; x<PAD_SCROLL_X-4; x+=14) g.setPixel(x, y);
+  padGrid(0, 175);
   g.setColor(0,1,1);
   for (var y=12; y<164; y+=3) g.setPixel(PAD_SCROLL_X-1, y);
   g.fillPoly([162,24, 156,32, 168,32]).fillPoly([162,152, 156,144, 168,144]);   // scroll arrows
   g.setFont("4x6").setFontAlign(0,-1).drawString("SCROLL", 162, 86).setFontAlign(-1,-1);
   g.drawString("DRAG:MOVE TAP:CLICK HOLD:RIGHT", 8, 166);
+  drawPadTime();
   padStatus();
 };
 /* Pointer movement, tuned for precision:
@@ -703,6 +726,13 @@ let extendLock = function() {
 let restoreLock = function() {
   if (savedLock !== undefined) { Bangle.setOptions({lockTimeout:savedLock}); savedLock = undefined; }
 };
+// music and touchpad screens: only the time changes, once a minute
+let tickOther = function() {
+  if (screen == 0) return;
+  if (drawTimeout) clearTimeout(drawTimeout);
+  drawTimeout = setTimeout(function(){ drawTimeout = undefined; tickOther(); }, 60000 - (Date.now() % 60000));
+  if (screen == 1) drawMusicTime(); else drawPadTime();
+};
 let showScreen = function(n) {
   screen = n;
   if (drawTimeout) clearTimeout(drawTimeout);
@@ -718,6 +748,7 @@ let showScreen = function(n) {
     delete Bangle.CLOCK;
     extendLock();
     if (n == 1) drawMusic(); else drawPad();
+    tickOther();
   }
   if (hidMode) setFastLink(n == 2);
 };
