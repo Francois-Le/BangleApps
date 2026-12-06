@@ -28,6 +28,9 @@ Double press the button to open the launcher.
    tap to click, long touch for a right click, drag in the right strip to scroll.
    Setup once: Settings -> Bluetooth -> HID -> "Kbrd & Mouse", then pair the watch as a
    Bluetooth device in the phone's Bluetooth settings.
+   The two lines at the bottom show the mouse status: MOUSE ON/OFF (OFF: set the HID setting and
+   reboot the watch), PHONE NONE/NOT PAIRED/PAIRED, then the reports the phone confirmed (SENT), the
+   confirmations that never came (LOST), or the last error. Red means something is wrong.
 
 On the music and touchpad screens the watch stays unlocked for at least 60 seconds without touches.
 
