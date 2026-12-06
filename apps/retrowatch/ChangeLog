@@ -23,3 +23,4 @@
 0.23: Three screens cycled with the button (double press opens the launcher): clock, music remote, touchpad mouse (BLE HID). Music removed from the clock face; last song kept across restarts
 0.24: Much faster switch back to the clock screen: message cards only process the 3 conversations and the start of the text they show, faster text filter, clock drawn once instead of twice
 0.25: Touchpad: fixed the pointer freezing after a click during a move (until restart), recovers after Bluetooth reconnects, and asks for a fast Bluetooth connection while the touchpad is used (smooth pointer instead of a few updates per second)
+0.26: Touchpad precision: slow moves about 1:1 and fast swipes up to 5x, sub-pixel moves kept, small dead zone when touching down, and the wobble of lifting the finger no longer moves the pointer
