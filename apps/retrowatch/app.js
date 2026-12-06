@@ -516,6 +516,8 @@ let hidMode = (require("Storage").readJSON("setting.json", 1) || {}).HID == "com
  "already sending" we just wait for hidSent. The callback is also lost on a Bluetooth reconnect,
  so a timeout makes sure we never wait for it forever. */
 let mq = {dx:0, dy:0, w:0, q:[], busy:false, err:0, t:undefined}, lastMove = 0, scrollAcc = 0;
+// for the status lines on the touchpad screen: reports confirmed, confirmations lost, last error
+let ps = {ok:0, lost:0, err:"", t:undefined};
 let hidTimer = function(f, ms) { if (mq.t) clearTimeout(mq.t); mq.t = setTimeout(function(){ mq.t = undefined; f(); }, ms); };
 let hidReset = function() {
   if (mq.t) clearTimeout(mq.t);
@@ -524,6 +526,7 @@ let hidReset = function() {
 let hidSent = function() {
   if (mq.t) clearTimeout(mq.t);
   mq.t = undefined; mq.busy = false; mq.err = 0;
+  ps.ok++; ps.err = ""; padStatusSoon();
   hidNext();
 };
 let hidNext = function() {
@@ -536,12 +539,13 @@ let hidNext = function() {
     r = [1, 0, dx, dy, w, 0];
   }
   mq.busy = true;
-  hidTimer(function(){ mq.busy = false; hidNext(); }, 1000);   // confirmation lost: carry on
+  hidTimer(function(){ mq.busy = false; ps.lost++; padStatusSoon(); hidNext(); }, 1000);   // confirmation lost: carry on
   try { NRF.sendHIDReport(r, hidSent); }
   catch (e) {
     // "already sending": the firmware will call hidSent when it's done, then we retry.
     // "not connected": nothing will come, the timeout retries; give up after a few tries.
     mq.q.unshift(r);
+    ps.err = (e && e.message) || ""+e; padStatusSoon();
     if (++mq.err > 5) hidReset();
   }
 };
@@ -553,6 +557,7 @@ let mouseClick = function(btn) {
 // On reconnect the firmware drops any report in flight: start clean
 let onLink = function() {
   hidReset();
+  padStatusSoon();
   if (screen == 2) setFastLink(true);
 };
 /* Bluetooth speed. After 30 s without UART traffic the firmware slows the connection to one
@@ -569,6 +574,28 @@ let setFastLink = function(on) {
   try { NRF.setConnectionInterval(on ? {minInterval:7.5, maxInterval:15} : "auto"); } catch (e) {}
 };
 const PAD_SCROLL_X = 150;   // right strip: scroll wheel
+/* Two status lines at the bottom of the touchpad, to find out why the pointer doesn't move:
+ MOUSE: the mouse service the watch set up at boot (OFF: HID setting off, or not rebooted since)
+ PHONE: the Bluetooth link (NONE, NOT PAIRED: the phone isn't using the watch as a mouse)
+ then the reports the phone confirmed, the confirmations lost, or the last send error. */
+let padStatus = function() {
+  if (screen != 2 || !hidMode) return;
+  var h = Bangle.HID, mouse = !h ? "OFF:REBOOT" : (h[3]==2 ? "ON" : "WRONG HID");
+  var st = {}; try { st = NRF.getSecurityStatus() || {}; } catch (e) {}
+  var phone = !st.connected ? "NONE" : st.bonded ? "PAIRED" : "NOT PAIRED";
+  var l2 = ps.err ? "ERR " + ps.err : "SENT " + ps.ok + "  LOST " + ps.lost;
+  g.reset().setBgColor(0,0,0).clearRect(3, 150, PAD_SCROLL_X-2, 163);
+  var good = st.connected && st.bonded && h && h[3]==2;
+  g.setFont("4x6").setColor(1, good ? 1 : 0, 0);   // yellow when all is fine, red otherwise
+  g.drawString(cutText("MOUSE " + mouse + "  PHONE " + phone, PAD_SCROLL_X-8), 5, 151);
+  g.setColor(ps.err || ps.lost ? 1 : 0, ps.err || ps.lost ? 0.5 : 1, ps.err || ps.lost ? 0 : 1);
+  g.drawString(cutText(l2.toUpperCase(), PAD_SCROLL_X-8), 5, 157);
+};
+// redraw at most every 300 ms (reports are confirmed up to ~100 times a second)
+let padStatusSoon = function() {
+  if (screen != 2 || ps.t) return;
+  ps.t = setTimeout(function(){ ps.t = undefined; padStatus(); }, 300);
+};
 let drawPad = function() {
   g.reset().setBgColor(0,0,0).clear();
   frame(0, 0, 175, 175);
@@ -581,12 +608,13 @@ let drawPad = function() {
     return;
   }
   g.setColor(0,0,1);
-  for (var y=20; y<160; y+=14) for (var x=12; x<PAD_SCROLL_X-4; x+=14) g.setPixel(x, y);
+  for (var y=20; y<148; y+=14) for (var x=12; x<PAD_SCROLL_X-4; x+=14) g.setPixel(x, y);
   g.setColor(0,1,1);
   for (var y=12; y<164; y+=3) g.setPixel(PAD_SCROLL_X-1, y);
   g.fillPoly([162,24, 156,32, 168,32]).fillPoly([162,152, 156,144, 168,144]);   // scroll arrows
   g.setFont("4x6").setFontAlign(0,-1).drawString("SCROLL", 162, 86).setFontAlign(-1,-1);
   g.drawString("DRAG:MOVE TAP:CLICK HOLD:RIGHT", 8, 166);
+  padStatus();
 };
 /* Pointer movement, tuned for precision:
  - speed curve: slow finger moves go about 1:1 (0.7x), fast swipes up to 5x, like a laptop trackpad
@@ -734,7 +762,8 @@ Bangle.setUI({mode:"custom", btn:onBtn, remove:function() {
   NRF.removeListener("connect", onLink);
   NRF.removeListener("disconnect", onLink);
   if (mq.t) clearTimeout(mq.t);
-  mq.t = undefined;
+  if (ps.t) clearTimeout(ps.t);
+  mq.t = ps.t = undefined;
   setFastLink(false);
   if (weatherLib) weatherLib.removeListener("update2", onWeather);
   if (global.GB === onGB) global.GB = oldGB;
